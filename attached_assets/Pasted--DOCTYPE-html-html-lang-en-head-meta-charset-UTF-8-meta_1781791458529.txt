@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>World Cup Live Vote</title>
+  
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="/socket.io/socket.io.js"></script>
+
+  <style>
+    /* Global Styles */
+    body, html { margin: 0; padding: 0; width: 100%; height: 100%; font-family: 'Helvetica Neue', Arial, sans-serif; background-color: #0a0a1a; color: white; overflow: hidden; }
+    * { box-sizing: border-box; }
+
+    /* --- TV MAP VIEW --- */
+    #tv-view { display: none; width: 100%; height: 100%; position: absolute; top: 0; left: 0; z-index: 1; }
+    #map { width: 100%; height: 100%; background: #050510; }
+    
+    /* Subtle ocean pulse animation */
+    .leaflet-container { animation: oceanPulse 8s infinite alternate; }
+    @keyframes oceanPulse { 0% { filter: brightness(1) sepia(0.2) hue-rotate(180deg); } 100% { filter: brightness(1.2) sepia(0.4) hue-rotate(190deg); } }
+
+    /* Map Marker Animations */
+    .vote-marker { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+    .glow-circle {
+      width: 40px; height: 40px; border-radius: 50%;
+      background: radial-gradient(circle, rgba(255,50,50,0.8) 0%, rgba(255,0,0,0) 70%);
+      display: flex; align-items: center; justify-content: center;
+      transition: all 0.5s ease;
+      box-shadow: 0 0 10px rgba(255,0,0,0.5);
+    }
+    .vote-count { font-size: 16px; font-weight: bold; color: white; text-shadow: 0 0 5px black; }
+    
+    /* The falling pin animation */
+    .falling-pin { width: 20px; height: 30px; background: url('data:image/svg+xml;utf8,<svg viewBox="0 0 24 24" fill="red" xmlns="http://www.w3.org/2000/svg"><path d="M12 0C7.58 0 4 3.58 4 8c0 5.25 8 16 8 16s8-10.75 8-16c0-4.42-3.58-8-8-8zm0 11.5c-1.93 0-3.5-1.57-3.5-3.5S10.07 4.5 12 4.5 15.5 6.07 15.5 8 13.93 11.5 12 11.5z"/></svg>') no-repeat; background-size: contain; animation: dropIn 0.8s cubic-bezier(0.25, 1, 0.5, 1) forwards; position: absolute; bottom: 30px; opacity: 0; }
+    @keyframes dropIn { 0% { transform: translateY(-200px) scale(2); opacity: 0; } 50% { opacity: 1; } 100% { transform: translateY(0) scale(1); opacity: 1; } }
+    
+    /* The Flash impact */
+    .flash-impact { position: absolute; width: 100px; height: 100px; background: white; border-radius: 50%; opacity: 0; transform: scale(0); animation: flashBang 0.6s ease-out; pointer-events: none; }
+    @keyframes flashBang { 0% { transform: scale(0.5); opacity: 1; } 100% { transform: scale(3); opacity: 0; } }
+
+    /* --- VOTER VIEW --- */
+    #voter-view { display: none; width: 100%; height: 100%; position: absolute; top: 0; left: 0; z-index: 2; background: #111; padding: 20px; overflow-y: auto; }
+    h1 { text-align: center; margin-bottom: 30px; font-weight: 300; letter-spacing: 2px; }
+    
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 15px; }
+    .country-card {
+      background: #222; border-radius: 12px; padding: 20px 10px; text-align: center;
+      cursor: pointer; position: relative; transition: transform 0.2s, background 0.2s;
+      border: 1px solid #333;
+    }
+    .country-card:active { transform: scale(0.95); background: #333; }
+    
+    .flag { font-size: 40px; display: inline-block; animation: wave 2s infinite ease-in-out; transform-origin: bottom center; }
+    @keyframes wave { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(5deg); } }
+    .country-name { margin-top: 10px; font-size: 18px; font-weight: bold; }
+    .static-pin { width: 20px; position: absolute; top: 10px; right: 10px; opacity: 0.7; }
+
+    /* --- TRANSITION CLOUD EFFECT --- */
+    #transition-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: radial-gradient(circle, rgba(255,255,255,1) 0%, rgba(200,200,200,1) 50%, rgba(255,255,255,0) 100%); z-index: 10; opacity: 0; pointer-events: none; }
+    .animate-transition { animation: flyThrough 2s cubic-bezier(0.7, 0, 0.3, 1) forwards; display: block !important; }
+    @keyframes flyThrough { 0% { opacity: 0; transform: scale(0.5); } 40% { opacity: 1; transform: scale(5); background: white; } 60% { opacity: 1; transform: scale(10); background: transparent; backdrop-filter: brightness(2) blur(10px); } 100% { opacity: 0; transform: scale(15); display: none; } }
+
+  </style>
+</head>
+<body>
+
+  <div id="voter-view">
+    <h1>CHOOSE YOUR TEAM</h1>
+    <div class="grid" id="country-grid">
+      </div>
+  </div>
+
+  <div id="transition-overlay"></div>
+
+  <div id="tv-view">
+    <div id="map"></div>
+  </div>
+
+  <script>
+    const socket = io();
+    const urlParams = new URLSearchParams(window.location.search);
+    const isTV = urlParams.get('view') === 'tv';
+
+    // Coordinates for the voting targets
+    const countries = [
+      { name: "Brazil", flag: "🇧🇷", lat: -14.235, lng: -51.925 },
+      { name: "France", flag: "🇫🇷", lat: 46.227, lng: 2.213 },
+      { name: "Argentina", flag: "🇦🇷", lat: -38.416, lng: -63.616 },
+      { name: "England", flag: "🏴󠁧󠁢󠁥󠁮󠁧󠁿", lat: 52.355, lng: -1.174 },
+      { name: "Spain", flag: "🇪🇸", lat: 40.463, lng: -3.749 },
+      { name: "Germany", flag: "🇩🇪", lat: 51.165, lng: 10.451 },
+      { name: "Portugal", flag: "🇵🇹", lat: 39.399, lng: -8.224 },
+      { name: "Japan", flag: "🇯🇵", lat: 36.204, lng: 138.252 }
+    ];
+
+    let map;
+    let markers = {};
+
+    if (isTV) {
+      // --- TV LOGIC ---
+      document.getElementById('tv-view').style.display = 'block';
+      
+      // Initialize Leaflet Map (Dark theme)
+      map = L.map('map', { zoomControl: false }).setView([20, 0], 3);
+      L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png', {
+        attribution: '&copy; OpenStreetMap &copy; CARTO',
+        subdomains: 'abcd',
+        maxZoom: 19
+      }).addTo(map);
+
+      // Listen for initial totals
+      socket.on('initial_data', (totals) => {
+        countries.forEach(c => { updateMarker(c.name, c.lat, c.lng, totals[c.name] || 0, false); });
+      });
+
+      // Listen for live votes
+      socket.on('new_vote', (data) => {
+        // Smoothly pan map to the country
+        map.flyTo([data.lat, data.lng], 4, { duration: 1.5 });
+        
+        setTimeout(() => {
+          updateMarker(data.country, data.lat, data.lng, data.totals[data.country], true);
+        }, 1500); // Wait for pan to finish before flashing
+      });
+
+    } else {
+      // --- VOTER LOGIC ---
+      const voterView = document.getElementById('voter-view');
+      voterView.style.display = 'block';
+      const grid = document.getElementById('country-grid');
+
+      countries.forEach(c => {
+        const card = document.createElement('div');
+        card.className = 'country-card';
+        card.innerHTML = `
+          <svg class="static-pin" viewBox="0 0 24 24" fill="red" xmlns="http://www.w3.org/2000/svg"><path d="M12 0C7.58 0 4 3.58 4 8c0 5.25 8 16 8 16s8-10.75 8-16c0-4.42-3.58-8-8-8zm0 11.5c-1.93 0-3.5-1.57-3.5-3.5S10.07 4.5 12 4.5 15.5 6.07 15.5 8 13.93 11.5 12 11.5z"/></svg>
+          <div class="flag">${c.flag}</div>
+          <div class="country-name">${c.name}</div>
+        `;
+        
+        card.onclick = () => {
+          // 1. Send the vote via WebSocket
+          socket.emit('cast_vote', { country: c.name, lat: c.lat, lng: c.lng });
+          
+          // 2. Trigger the "Fly Through Cloud" Transition
+          const overlay = document.getElementById('transition-overlay');
+          overlay.classList.add('animate-transition');
+          
+          // 3. Switch UI under the cloud cover (at 1000ms)
+          setTimeout(() => {
+            window.location.href = window.location.href + "?view=tv";
+          }, 1000);
+        };
+        grid.appendChild(card);
+      });
+    }
+
+    // --- HELPER FUNCTION: CREATE/UPDATE MARKERS ---
+    function updateMarker(name, lat, lng, count, animate) {
+      if (count === 0) return; // Don't draw if no votes
+
+      // Calculate intensity based on votes (gets darker/bigger)
+      const size = Math.min(40 + (count * 5), 100);
+      const alpha = Math.min(0.5 + (count * 0.05), 1);
+      const color = `rgba(255, 0, 0, ${alpha})`;
+
+      const html = `
+        <div class="vote-marker">
+          ${animate ? '<div class="falling-pin"></div><div class="flash-impact"></div>' : ''}
+          <div class="glow-circle" style="width:${size}px; height:${size}px; background: radial-gradient(circle, ${color} 0%, rgba(255,0,0,0) 70%);">
+            <span class="vote-count">${count}</span>
+          </div>
+        </div>
+      `;
+
+      if (markers[name]) {
+        markers[name].setLatLng([lat, lng]);
+        markers[name].setIcon(L.divIcon({ className: 'custom-div-icon', html: html, iconSize: [size, size], iconAnchor: [size/2, size/2] }));
+      } else {
+        markers[name] = L.marker([lat, lng], {
+          icon: L.divIcon({ className: 'custom-div-icon', html: html, iconSize: [size, size], iconAnchor: [size/2, size/2] })
+        }).addTo(map);
+      }
+    }
+  </script>
+</body>
+</html>
