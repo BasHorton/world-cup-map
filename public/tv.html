@@ -1,0 +1,744 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>World Cup 2026 – Live Map</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="/socket.io/socket.io.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Helvetica Neue', Arial, sans-serif;
+      background: #060612;
+      color: #fff;
+      width: 100vw; height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Header */
+    #topbar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 22px;
+      height: 52px;
+      background: rgba(6,6,18,0.96);
+      border-bottom: 1px solid rgba(255,255,255,0.07);
+      flex-shrink: 0;
+      z-index: 20;
+    }
+    #topbar h1 {
+      font-size: 1rem; font-weight: 300;
+      letter-spacing: 0.2em; text-transform: uppercase;
+      color: #f0c040;
+    }
+    #live-dot {
+      display: flex; align-items: center; gap: 7px;
+      font-size: 0.72rem; font-weight: 700;
+      letter-spacing: 0.15em; color: #3ecf8e;
+    }
+    #live-dot span {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: #3ecf8e;
+      animation: livePulse 1.3s infinite;
+    }
+    @keyframes livePulse { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:0.3;transform:scale(0.8)} }
+
+    #total-badge {
+      font-size: 0.8rem; color: rgba(255,255,255,0.35);
+    }
+    #total-count { color: #f0c040; font-weight: 700; }
+
+    #reset-btn {
+      background: transparent;
+      border: 1px solid rgba(255,60,60,0.35);
+      color: rgba(255,100,100,0.7);
+      border-radius: 8px;
+      padding: 6px 14px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    #reset-btn:hover { background: rgba(255,40,40,0.12); border-color: rgba(255,60,60,0.7); color: #ff6060; }
+    #reset-btn:active { background: rgba(255,40,40,0.22); }
+
+    /* Confirm dialog */
+    #reset-confirm {
+      display: none;
+      position: fixed; inset: 0; z-index: 4000;
+      background: rgba(0,0,0,0.75);
+      align-items: center; justify-content: center;
+    }
+    #reset-confirm.show { display: flex; }
+    #reset-dialog {
+      background: #12121f;
+      border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 16px;
+      padding: 32px 36px;
+      text-align: center;
+      max-width: 340px;
+      width: 90%;
+    }
+    #reset-dialog h2 { font-size: 1.1rem; margin-bottom: 10px; color: #fff; }
+    #reset-dialog p  { font-size: 0.82rem; color: rgba(255,255,255,0.45); margin-bottom: 26px; line-height: 1.5; }
+    .reset-actions { display: flex; gap: 12px; justify-content: center; }
+    .btn-cancel {
+      flex: 1; padding: 10px; border-radius: 10px;
+      background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1);
+      color: rgba(255,255,255,0.6); font-size: 0.85rem; font-weight: 600; cursor: pointer;
+      transition: background 0.15s;
+    }
+    .btn-cancel:hover { background: rgba(255,255,255,0.1); }
+    .btn-reset-go {
+      flex: 1; padding: 10px; border-radius: 10px;
+      background: rgba(200,30,30,0.8); border: none;
+      color: #fff; font-size: 0.85rem; font-weight: 700; cursor: pointer;
+      transition: background 0.15s;
+    }
+    .btn-reset-go:hover { background: #cc2020; }
+
+    /* Layout */
+    .layout {
+      display: flex;
+      flex: 1;
+      overflow: hidden;
+    }
+
+    /* Sidebar */
+    #sidebar {
+      width: 260px;
+      flex-shrink: 0;
+      background: rgba(6,6,18,0.97);
+      border-right: 1px solid rgba(255,255,255,0.07);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      z-index: 10;
+    }
+    #sidebar-title {
+      font-size: 0.62rem;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: rgba(255,255,255,0.25);
+      padding: 14px 16px 8px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    #leaderboard {
+      flex: 1;
+      overflow-y: auto;
+      padding: 4px 12px 16px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255,255,255,0.1) transparent;
+    }
+
+    .lb-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 8px;
+      border-radius: 10px;
+      margin-bottom: 3px;
+      transition: background 0.25s;
+      cursor: default;
+    }
+    .lb-item.highlight { background: rgba(255,60,60,0.12); }
+
+    .lb-rank { font-size: 0.68rem; color: rgba(255,255,255,0.2); width: 18px; text-align: right; flex-shrink: 0; }
+    .lb-flag { font-size: 1.3rem; flex-shrink: 0; }
+    .lb-name { flex: 1; font-size: 0.78rem; font-weight: 600; color: rgba(255,255,255,0.8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .lb-bar-wrap { width: 50px; flex-shrink: 0; }
+    .lb-bar { height: 4px; border-radius: 2px; background: rgba(255,60,60,0.7); transition: width 0.5s ease; }
+    .lb-count { font-size: 0.82rem; font-weight: 700; color: #f0c040; width: 26px; text-align: right; flex-shrink: 0; }
+
+    /* Map */
+    #map-wrap { flex: 1; position: relative; }
+    #map { width: 100%; height: 100%; }
+
+    /* Vote flash notification */
+    #vote-toast {
+      position: absolute;
+      top: 16px; left: 50%; transform: translateX(-50%) translateY(-80px);
+      background: rgba(10,10,26,0.95);
+      border: 1px solid rgba(255,60,60,0.5);
+      border-radius: 40px;
+      padding: 10px 22px;
+      display: flex; align-items: center; gap: 10px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      z-index: 500;
+      transition: transform 0.4s cubic-bezier(0.34,1.56,0.64,1), opacity 0.4s;
+      opacity: 0;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    #vote-toast.show { transform: translateX(-50%) translateY(0); opacity: 1; }
+    #toast-flag { font-size: 1.2rem; }
+
+    /* Pin landing animation on map */
+    .pin-drop {
+      position: absolute;
+      width: 32px; height: 42px;
+      transform: translate(-50%, -100%);
+      pointer-events: none;
+      z-index: 400;
+      animation: pinDrop 1.2s cubic-bezier(0.2,0.9,0.4,1) forwards;
+    }
+    @keyframes pinDrop {
+      0%   { opacity: 0; margin-top: -120px; }
+      20%  { opacity: 1; }
+      70%  { margin-top: 4px; }
+      80%  { margin-top: -6px; }
+      90%  { margin-top: 2px; }
+      100% { margin-top: 0; opacity: 1; }
+    }
+
+    .ripple-ring {
+      position: absolute;
+      border-radius: 50%;
+      border: 2px solid rgba(255,60,60,0.8);
+      width: 10px; height: 10px;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 399;
+      animation: rippleExpand 1.2s ease-out forwards;
+    }
+    @keyframes rippleExpand {
+      0%   { width: 10px; height: 10px; opacity: 0.9; }
+      100% { width: 90px; height: 90px; opacity: 0; }
+    }
+    .ripple-ring:nth-child(2) { animation-delay: 0.25s; }
+    .ripple-ring:nth-child(3) { animation-delay: 0.5s; }
+
+    /* Cloud arrival animation */
+    #cloud-arrival {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 450;
+      overflow: hidden;
+    }
+    .arrival-cloud {
+      position: absolute;
+      opacity: 0;
+    }
+    .arrival-cloud.animate {
+      animation: cloudArrive 2s cubic-bezier(0.3,0,0.7,1) forwards;
+    }
+    .ac-tl { top: -80px; left: -100px; }
+    .ac-tr { top: -80px; right: -100px; }
+    .ac-bl { bottom: -80px; left: -100px; }
+    .ac-br { bottom: -80px; right: -100px; }
+    .ac-t  { top: -120px; left: 50%; transform: translateX(-50%); }
+
+    @keyframes cloudArrive {
+      0%   { opacity: 0; }
+      15%  { opacity: 0.85; }
+      50%  { opacity: 0.85; }
+      100% { opacity: 0; }
+    }
+    .ac-tl { animation-name: cloudArriveTL !important; }
+    .ac-tr { animation-name: cloudArriveTR !important; }
+    .ac-bl { animation-name: cloudArriveBL !important; }
+    .ac-br { animation-name: cloudArriveBR !important; }
+    .ac-t  { animation-name: cloudArriveT !important; }
+
+    @keyframes cloudArriveTL { 0%{opacity:0;transform:translate(-80px,-80px)} 20%{opacity:0.85} 55%{opacity:0.85;transform:translate(20px,20px)} 100%{opacity:0;transform:translate(20px,20px)} }
+    @keyframes cloudArriveTR { 0%{opacity:0;transform:translate(80px,-80px)} 20%{opacity:0.85} 55%{opacity:0.85;transform:translate(-20px,20px)} 100%{opacity:0;transform:translate(-20px,20px)} }
+    @keyframes cloudArriveBL { 0%{opacity:0;transform:translate(-80px,80px)} 20%{opacity:0.85} 55%{opacity:0.85;transform:translate(20px,-20px)} 100%{opacity:0;transform:translate(20px,-20px)} }
+    @keyframes cloudArriveBR { 0%{opacity:0;transform:translate(80px,80px)} 20%{opacity:0.85} 55%{opacity:0.85;transform:translate(-20px,-20px)} 100%{opacity:0;transform:translate(-20px,-20px)} }
+    @keyframes cloudArriveT  { 0%{opacity:0;transform:translateX(-50%) translateY(-80px)} 20%{opacity:0.85} 55%{opacity:0.85;transform:translateX(-50%) translateY(10px)} 100%{opacity:0;transform:translateX(-50%) translateY(10px)} }
+
+    /* Leaflet overrides */
+    .leaflet-tile-pane { filter: brightness(0.8) saturate(0.6); }
+    .leaflet-control-attribution { display: none; }
+    .leaflet-interactive { transition: fill-opacity 0.7s ease, fill 0.7s ease; }
+
+    /* ── Page entry overlay (continues the cloud animation from voter page) ── */
+    #entry-overlay {
+      position: fixed; inset: 0; z-index: 3000;
+      pointer-events: none;
+      overflow: hidden;
+      display: none;
+    }
+    #entry-overlay.from-vote { display: block; }
+
+    #entry-white {
+      position: absolute; inset: 0;
+      background: #fff;
+      animation: entryFade 1.4s ease-out forwards;
+    }
+    @keyframes entryFade {
+      0%   { opacity: 1; }
+      40%  { opacity: 0.9; }
+      100% { opacity: 0; }
+    }
+
+    /* Cloud panels that part outward — start centred, fly to edges */
+    .ec { position: absolute; }
+    .ec-l { left: 50%; top: 0; bottom: 0; right: auto; animation: ecPartL 1.3s cubic-bezier(0.4,0,0.2,1) forwards; }
+    .ec-r { right: 50%; top: 0; bottom: 0; left: auto; animation: ecPartR 1.3s cubic-bezier(0.4,0,0.2,1) forwards; }
+    .ec-t { top: 50%; left: 0; right: 0; bottom: auto; animation: ecPartT 1.3s cubic-bezier(0.4,0,0.2,1) forwards; }
+    .ec-b { bottom: 50%; left: 0; right: 0; top: auto; animation: ecPartB 1.3s cubic-bezier(0.4,0,0.2,1) forwards; }
+
+    @keyframes ecPartL { 0%{transform:translateX(0);opacity:1} 100%{transform:translateX(60vw);opacity:0} }
+    @keyframes ecPartR { 0%{transform:translateX(0);opacity:1} 100%{transform:translateX(-60vw);opacity:0} }
+    @keyframes ecPartT { 0%{transform:translateY(0);opacity:1} 100%{transform:translateY(60vh);opacity:0} }
+    @keyframes ecPartB { 0%{transform:translateY(0);opacity:1} 100%{transform:translateY(-60vh);opacity:0} }
+  </style>
+</head>
+<body>
+
+<!-- Entry overlay — cloud panels part outward when arriving from voter page -->
+<div id="entry-overlay">
+  <div id="entry-white"></div>
+  <svg class="ec ec-l" width="55vw" height="100vh" viewBox="0 0 800 900" preserveAspectRatio="xMidYMid slice">
+    <rect width="800" height="900" fill="#f0f4ff"/>
+    <ellipse cx="700" cy="200" rx="260" ry="180" fill="#e2eaff"/>
+    <ellipse cx="600" cy="500" rx="300" ry="200" fill="#dce6ff"/>
+    <ellipse cx="750" cy="750" rx="240" ry="160" fill="#e8eeff"/>
+  </svg>
+  <svg class="ec ec-r" width="55vw" height="100vh" viewBox="0 0 800 900" preserveAspectRatio="xMidYMid slice">
+    <rect width="800" height="900" fill="#f0f4ff"/>
+    <ellipse cx="100" cy="200" rx="260" ry="180" fill="#e2eaff"/>
+    <ellipse cx="200" cy="500" rx="300" ry="200" fill="#dce6ff"/>
+    <ellipse cx="50" cy="750" rx="240" ry="160" fill="#e8eeff"/>
+  </svg>
+  <svg class="ec ec-t" width="100vw" height="55vh" viewBox="0 0 1440 500" preserveAspectRatio="xMidYMid slice">
+    <rect width="1440" height="500" fill="#f0f4ff"/>
+    <ellipse cx="400" cy="400" rx="320" ry="200" fill="#e2eaff"/>
+    <ellipse cx="900" cy="350" rx="360" ry="220" fill="#dce6ff"/>
+    <ellipse cx="1300" cy="420" rx="280" ry="180" fill="#e8eeff"/>
+  </svg>
+  <svg class="ec ec-b" width="100vw" height="55vh" viewBox="0 0 1440 500" preserveAspectRatio="xMidYMid slice">
+    <rect width="1440" height="500" fill="#f0f4ff"/>
+    <ellipse cx="400" cy="100" rx="320" ry="200" fill="#e2eaff"/>
+    <ellipse cx="900" cy="150" rx="360" ry="220" fill="#dce6ff"/>
+    <ellipse cx="1300" cy="80" rx="280" ry="180" fill="#e8eeff"/>
+  </svg>
+</div>
+
+<div id="topbar">
+  <h1>⚽ World Cup 2026 — Live Votes</h1>
+  <div id="live-dot"><span></span>LIVE</div>
+  <div id="total-badge">Total: <span id="total-count">0</span></div>
+  <button id="reset-btn" onclick="document.getElementById('reset-confirm').classList.add('show')">Reset Votes</button>
+</div>
+
+<!-- Reset confirmation dialog -->
+<div id="reset-confirm">
+  <div id="reset-dialog">
+    <h2>Reset all votes?</h2>
+    <p>This will clear every vote and broadcast the reset to everyone watching the live map.</p>
+    <div class="reset-actions">
+      <button class="btn-cancel" onclick="document.getElementById('reset-confirm').classList.remove('show')">Cancel</button>
+      <button class="btn-reset-go" onclick="doReset()">Reset</button>
+    </div>
+  </div>
+</div>
+
+<div class="layout">
+  <div id="sidebar">
+    <div id="sidebar-title">Standings</div>
+    <div id="leaderboard"></div>
+  </div>
+
+  <div id="map-wrap">
+    <div id="map"></div>
+
+    <!-- Cloud arrival overlay -->
+    <div id="cloud-arrival">
+      <svg class="arrival-cloud ac-tl" width="220" height="130" viewBox="0 0 220 130">
+        <ellipse cx="80" cy="90" rx="80" ry="55" fill="rgba(220,230,255,0.9)"/>
+        <ellipse cx="155" cy="80" rx="70" ry="50" fill="rgba(220,230,255,0.9)"/>
+        <ellipse cx="110" cy="65" rx="60" ry="45" fill="#e8eeff"/>
+      </svg>
+      <svg class="arrival-cloud ac-tr" width="220" height="130" viewBox="0 0 220 130">
+        <ellipse cx="140" cy="90" rx="80" ry="55" fill="rgba(220,230,255,0.9)"/>
+        <ellipse cx="65" cy="80" rx="70" ry="50" fill="rgba(220,230,255,0.9)"/>
+        <ellipse cx="110" cy="65" rx="60" ry="45" fill="#e8eeff"/>
+      </svg>
+      <svg class="arrival-cloud ac-bl" width="200" height="120" viewBox="0 0 200 120">
+        <ellipse cx="70" cy="50" rx="70" ry="48" fill="rgba(210,220,255,0.88)"/>
+        <ellipse cx="140" cy="58" rx="65" ry="44" fill="rgba(210,220,255,0.88)"/>
+        <ellipse cx="100" cy="70" rx="55" ry="38" fill="#dde8ff"/>
+      </svg>
+      <svg class="arrival-cloud ac-br" width="200" height="120" viewBox="0 0 200 120">
+        <ellipse cx="130" cy="50" rx="70" ry="48" fill="rgba(210,220,255,0.88)"/>
+        <ellipse cx="60" cy="58" rx="65" ry="44" fill="rgba(210,220,255,0.88)"/>
+        <ellipse cx="100" cy="70" rx="55" ry="38" fill="#dde8ff"/>
+      </svg>
+      <svg class="arrival-cloud ac-t" width="350" height="140" viewBox="0 0 350 140">
+        <ellipse cx="175" cy="110" rx="160" ry="70" fill="rgba(225,235,255,0.95)"/>
+        <ellipse cx="120" cy="90" rx="100" ry="60" fill="#e5eeff"/>
+        <ellipse cx="230" cy="85" rx="105" ry="58" fill="#e5eeff"/>
+        <ellipse cx="175" cy="70" rx="80" ry="52" fill="#ecf2ff"/>
+      </svg>
+    </div>
+
+    <div id="vote-toast">
+      <span id="toast-flag">🌍</span>
+      <span id="toast-text">Vote cast</span>
+    </div>
+  </div>
+</div>
+
+<script>
+  // ── Entry transition ──────────────────────────────────────────────────────
+  const votedParam = decodeURIComponent(new URLSearchParams(window.location.search).get('voted') || '');
+  if (votedParam) {
+    document.getElementById('entry-overlay').classList.add('from-vote');
+    // Remove after animation completes so it doesn't block interaction
+    setTimeout(() => {
+      const el = document.getElementById('entry-overlay');
+      if (el) el.remove();
+    }, 1500);
+  }
+
+  // ── Country metadata ──────────────────────────────────────────────────────
+  const COUNTRIES = [
+    { name:"Canada",                  flag:"🇨🇦", lat: 56.1,  lng:-106.3 },
+    { name:"Mexico",                  flag:"🇲🇽", lat: 23.6,  lng:-102.5 },
+    { name:"USA",                     flag:"🇺🇸", lat: 37.1,  lng: -95.7 },
+    { name:"Australia",               flag:"🇦🇺", lat:-25.3,  lng: 133.8 },
+    { name:"Iraq",                    flag:"🇮🇶", lat: 33.2,  lng:  43.7 },
+    { name:"IR Iran",                 flag:"🇮🇷", lat: 32.4,  lng:  53.7 },
+    { name:"Japan",                   flag:"🇯🇵", lat: 36.2,  lng: 138.3 },
+    { name:"Jordan",                  flag:"🇯🇴", lat: 30.6,  lng:  36.2 },
+    { name:"Korea Republic",          flag:"🇰🇷", lat: 35.9,  lng: 127.8 },
+    { name:"New Zealand",             flag:"🇳🇿", lat:-40.9,  lng: 174.9 },
+    { name:"Qatar",                   flag:"🇶🇦", lat: 25.4,  lng:  51.2 },
+    { name:"Saudi Arabia",            flag:"🇸🇦", lat: 23.9,  lng:  45.1 },
+    { name:"Uzbekistan",              flag:"🇺🇿", lat: 41.4,  lng:  64.6 },
+    { name:"Algeria",                 flag:"🇩🇿", lat: 28.0,  lng:   1.7 },
+    { name:"Cabo Verde",              flag:"🇨🇻", lat: 16.0,  lng: -24.0 },
+    { name:"Congo DR",                flag:"🇨🇩", lat: -4.0,  lng:  21.8 },
+    { name:"Côte d'Ivoire",           flag:"🇨🇮", lat:  7.5,  lng:  -5.5 },
+    { name:"Egypt",                   flag:"🇪🇬", lat: 26.8,  lng:  30.8 },
+    { name:"Ghana",                   flag:"🇬🇭", lat:  7.9,  lng:  -1.0 },
+    { name:"Morocco",                 flag:"🇲🇦", lat: 31.8,  lng:  -7.1 },
+    { name:"Senegal",                 flag:"🇸🇳", lat: 14.5,  lng: -14.5 },
+    { name:"South Africa",            flag:"🇿🇦", lat:-30.6,  lng:  22.9 },
+    { name:"Tunisia",                 flag:"🇹🇳", lat: 33.9,  lng:   9.6 },
+    { name:"Curaçao",                 flag:"🇨🇼", lat: 12.2,  lng: -69.0 },
+    { name:"Haiti",                   flag:"🇭🇹", lat: 18.9,  lng: -72.3 },
+    { name:"Panama",                  flag:"🇵🇦", lat:  8.5,  lng: -80.8 },
+    { name:"Argentina",               flag:"🇦🇷", lat:-38.4,  lng: -63.6 },
+    { name:"Brazil",                  flag:"🇧🇷", lat:-14.2,  lng: -51.9 },
+    { name:"Colombia",                flag:"🇨🇴", lat:  4.6,  lng: -74.3 },
+    { name:"Ecuador",                 flag:"🇪🇨", lat: -1.8,  lng: -78.2 },
+    { name:"Paraguay",                flag:"🇵🇾", lat:-23.4,  lng: -58.4 },
+    { name:"Uruguay",                 flag:"🇺🇾", lat:-32.5,  lng: -55.8 },
+    { name:"Austria",                 flag:"🇦🇹", lat: 47.5,  lng:  14.6 },
+    { name:"Belgium",                 flag:"🇧🇪", lat: 50.5,  lng:   4.5 },
+    { name:"Bosnia and Herzegovina",  flag:"🇧🇦", lat: 44.2,  lng:  17.7 },
+    { name:"Croatia",                 flag:"🇭🇷", lat: 45.1,  lng:  15.2 },
+    { name:"Czechia",                 flag:"🇨🇿", lat: 49.8,  lng:  15.5 },
+    { name:"England",                 flag:"🏴󠁧󠁢󠁥󠁮󠁧󠁿", lat: 52.4,  lng:  -1.2 },
+    { name:"France",                  flag:"🇫🇷", lat: 46.2,  lng:   2.2 },
+    { name:"Germany",                 flag:"🇩🇪", lat: 51.2,  lng:  10.4 },
+    { name:"Netherlands",             flag:"🇳🇱", lat: 52.1,  lng:   5.3 },
+    { name:"Norway",                  flag:"🇳🇴", lat: 60.5,  lng:   8.5 },
+    { name:"Portugal",                flag:"🇵🇹", lat: 39.4,  lng:  -8.2 },
+    { name:"Scotland",                flag:"🏴󠁧󠁢󠁳󠁣󠁴󠁿", lat: 56.5,  lng:  -4.2 },
+    { name:"Spain",                   flag:"🇪🇸", lat: 40.5,  lng:  -3.7 },
+    { name:"Sweden",                  flag:"🇸🇪", lat: 60.1,  lng:  18.6 },
+    { name:"Switzerland",             flag:"🇨🇭", lat: 46.8,  lng:   8.2 },
+    { name:"Türkiye",                 flag:"🇹🇷", lat: 38.9,  lng:  35.2 },
+  ];
+
+  const META = {};
+  COUNTRIES.forEach(c => { META[c.name] = c; });
+
+  // GeoJSON name → our country name(s)
+  // (some GeoJSON features cover England+Scotland both as "United Kingdom")
+  const GEO_NAME_MAP = {
+    "United States of America": ["USA"],
+    "Iran":                     ["IR Iran"],
+    "South Korea":              ["Korea Republic"],
+    "Democratic Republic of the Congo": ["Congo DR"],
+    "Ivory Coast":              ["Côte d'Ivoire"],
+    "Czech Republic":           ["Czechia"],
+    "Czechia":                  ["Czechia"],
+    "United Kingdom":           ["England", "Scotland"],
+    "Turkey":                   ["Türkiye"],
+    "Cape Verde":               ["Cabo Verde"],
+    "Bosnia and Herz.":         ["Bosnia and Herzegovina"],
+  };
+  // Auto-fill direct matches
+  COUNTRIES.forEach(c => {
+    if (!GEO_NAME_MAP[c.name]) GEO_NAME_MAP[c.name] = [c.name];
+  });
+
+  // ── Map init ──────────────────────────────────────────────────────────────
+  const map = L.map('map', {
+    center: [20, 10], zoom: 2,
+    zoomControl: false,
+    attributionControl: false,
+    minZoom: 1.5, maxZoom: 8,
+    worldCopyJump: true,
+  });
+
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png', {
+    subdomains: 'abcd', maxZoom: 19
+  }).addTo(map);
+
+  let totals = {};
+  let geoLayer = null;
+
+  function getCountryVotes(geoName) {
+    const names = GEO_NAME_MAP[geoName];
+    if (!names) return 0;
+    return names.reduce((sum, n) => sum + (totals[n] || 0), 0);
+  }
+
+  function countryColor(votes) {
+    if (votes === 0) return null;
+    // Each vote adds a fixed step so every new vote visibly darkens the country.
+    // 1 vote ≈ 0.25 opacity, caps at 0.95 around 6+ votes.
+    const opacity = Math.min(0.12 + votes * 0.15, 0.95);
+    return { opacity };
+  }
+
+  function getMaxVotes() {
+    return Math.max(1, ...Object.values(totals));
+  }
+
+  function styleFeature(feature) {
+    const geoName = feature.properties.ADMIN || feature.properties.name || '';
+    const votes = getCountryVotes(geoName);
+    const col = countryColor(votes);
+    if (col) {
+      return {
+        fillColor: '#dd1e1e',
+        fillOpacity: col.opacity,
+        color: '#ff4444',
+        weight: 0.8,
+        opacity: 0.5
+      };
+    }
+    return {
+      fillColor: '#1a1a2e',
+      fillOpacity: 0.3,
+      color: 'rgba(255,255,255,0.06)',
+      weight: 0.5,
+      opacity: 1
+    };
+  }
+
+  function updateChoropleth() {
+    if (geoLayer) {
+      geoLayer.setStyle(styleFeature);
+    }
+  }
+
+  // Track individual layers by GeoJSON name for targeted flashing
+  const geoLayersByName = {};
+
+  // Load GeoJSON
+  fetch('https://raw.githubusercontent.com/datasets/geo-countries/master/data/countries.geojson')
+    .then(r => r.json())
+    .then(data => {
+      geoLayer = L.geoJSON(data, {
+        style: styleFeature,
+        onEachFeature: (feature, layer) => {
+          const geoName = feature.properties.ADMIN || feature.properties.name || '';
+          const names = GEO_NAME_MAP[geoName];
+          if (names) {
+            if (!geoLayersByName[geoName]) geoLayersByName[geoName] = [];
+            geoLayersByName[geoName].push(layer);
+            layer.bindTooltip(() => {
+              const v = getCountryVotes(geoName);
+              const label = names.length > 1 ? names.join(' / ') : names[0];
+              return `<b>${label}</b>: ${v} vote${v !== 1 ? 's' : ''}`;
+            }, { sticky: true, className: 'leaflet-tooltip-dark' });
+          }
+        }
+      }).addTo(map);
+      updateChoropleth();
+
+      // If arrived from voter page, flash + pin-drop the voted country
+      if (votedParam && META[votedParam]) {
+        flashCountry(votedParam);
+      }
+    })
+    .catch(e => console.error('GeoJSON load failed', e));
+
+  // Drop pin for voted country as soon as coords are known (no GeoJSON wait needed)
+  if (votedParam && META[votedParam]) {
+    const m = META[votedParam];
+    setTimeout(() => dropPin(m.lat, m.lng), 500);
+  }
+
+  // ── Country flash ─────────────────────────────────────────────────────────
+  function flashCountry(countryName) {
+    // Find which GeoJSON feature(s) map to this country
+    const matchedGeoNames = Object.entries(GEO_NAME_MAP)
+      .filter(([, names]) => names.includes(countryName))
+      .map(([geoName]) => geoName);
+
+    matchedGeoNames.forEach(geoName => {
+      const layers = geoLayersByName[geoName];
+      if (!layers) return;
+
+      // Flash: bright white-red burst
+      layers.forEach(l => l.setStyle({ fillColor: '#ff2200', fillOpacity: 1, color: '#ffaa00', weight: 2, opacity: 1 }));
+
+      // Step 2: settle to a vivid red (after 300ms)
+      setTimeout(() => {
+        layers.forEach(l => l.setStyle({ fillColor: '#ff4400', fillOpacity: 0.92, color: '#ff4400', weight: 1.5, opacity: 0.8 }));
+      }, 300);
+
+      // Step 3: restore to choropleth (after 1200ms — smooth CSS transition handles the fade)
+      setTimeout(() => {
+        layers.forEach(l => l.setStyle(styleFeature({ properties: { ADMIN: geoName, name: geoName } })));
+      }, 1200);
+    });
+  }
+
+  // ── Leaderboard ───────────────────────────────────────────────────────────
+  const leaderboard = document.getElementById('leaderboard');
+  const lbItems = {};
+
+  function buildLeaderboard() {
+    COUNTRIES.forEach(c => {
+      const el = document.createElement('div');
+      el.className = 'lb-item';
+      el.innerHTML = `
+        <span class="lb-rank">—</span>
+        <span class="lb-flag">${c.flag}</span>
+        <span class="lb-name">${c.name}</span>
+        <div class="lb-bar-wrap"><div class="lb-bar" style="width:0%"></div></div>
+        <span class="lb-count">0</span>
+      `;
+      leaderboard.appendChild(el);
+      lbItems[c.name] = el;
+    });
+  }
+
+  function updateLeaderboard(highlighted) {
+    const maxV = getMaxVotes();
+    const sorted = COUNTRIES.slice().sort((a, b) => (totals[b.name] || 0) - (totals[a.name] || 0));
+
+    sorted.forEach((c, i) => {
+      const el = lbItems[c.name];
+      const v = totals[c.name] || 0;
+      const pct = maxV > 0 ? (v / maxV * 100) : 0;
+
+      el.querySelector('.lb-rank').textContent = v > 0 ? (i + 1) : '—';
+      el.querySelector('.lb-bar').style.width = pct + '%';
+      el.querySelector('.lb-count').textContent = v;
+      el.classList.toggle('highlight', c.name === highlighted);
+      leaderboard.appendChild(el); // re-order
+    });
+
+    const total = Object.values(totals).reduce((a, b) => a + b, 0);
+    document.getElementById('total-count').textContent = total;
+  }
+
+  buildLeaderboard();
+
+  // ── Pin drop + ripple ─────────────────────────────────────────────────────
+  function dropPin(lat, lng) {
+    const mapWrap = document.getElementById('map-wrap');
+    const pt = map.latLngToContainerPoint([lat, lng]);
+
+    // Pin SVG
+    const pin = document.createElement('div');
+    pin.className = 'pin-drop';
+    pin.style.left = pt.x + 'px';
+    pin.style.top = pt.y + 'px';
+    pin.innerHTML = `<svg viewBox="0 0 36 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M18 0C10.268 0 4 6.268 4 14c0 9.625 14 34 14 34S32 23.625 32 14C32 6.268 25.732 0 18 0z" fill="#ff3c3c"/>
+      <circle cx="18" cy="14" r="6" fill="white" opacity="0.9"/>
+    </svg>`;
+    mapWrap.appendChild(pin);
+
+    // Ripple rings
+    for (let i = 0; i < 3; i++) {
+      const r = document.createElement('div');
+      r.className = 'ripple-ring';
+      r.style.left = pt.x + 'px';
+      r.style.top = pt.y + 'px';
+      r.style.animationDelay = (i * 0.25) + 's';
+      mapWrap.appendChild(r);
+      setTimeout(() => r.remove(), 2000);
+    }
+
+    setTimeout(() => pin.remove(), 2500);
+  }
+
+  // ── Cloud arrival animation ───────────────────────────────────────────────
+  let cloudTimer = null;
+  function triggerCloudArrival() {
+    const clouds = document.querySelectorAll('.arrival-cloud');
+    clouds.forEach(c => {
+      c.classList.remove('animate');
+      void c.offsetWidth;
+      c.classList.add('animate');
+    });
+    if (cloudTimer) clearTimeout(cloudTimer);
+    cloudTimer = setTimeout(() => {
+      clouds.forEach(c => c.classList.remove('animate'));
+    }, 2200);
+  }
+
+  // ── Toast ─────────────────────────────────────────────────────────────────
+  let toastTimer = null;
+  function showToast(country) {
+    const m = META[country];
+    if (!m) return;
+    const toast = document.getElementById('vote-toast');
+    document.getElementById('toast-flag').textContent = m.flag;
+    document.getElementById('toast-text').textContent = `${country} — ${totals[country]} vote${totals[country] !== 1 ? 's' : ''}`;
+    toast.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 3000);
+  }
+
+  // ── Socket ────────────────────────────────────────────────────────────────
+  const socket = io();
+
+  // ── Reset ─────────────────────────────────────────────────────────────────
+  function doReset() {
+    document.getElementById('reset-confirm').classList.remove('show');
+    fetch('/api/reset', { method: 'POST' }).catch(console.error);
+  }
+
+  socket.on('reset', (data) => {
+    totals = data;
+    updateLeaderboard(null);
+    updateChoropleth();
+    // Brief white flash to signal the reset visually
+    const flash = document.createElement('div');
+    flash.style.cssText = 'position:fixed;inset:0;background:#fff;z-index:3500;pointer-events:none;animation:entryFade 0.8s ease-out forwards';
+    document.body.appendChild(flash);
+    setTimeout(() => flash.remove(), 900);
+  });
+
+  socket.on('initial_data', (data) => {
+    totals = data;
+    updateLeaderboard(null);
+    updateChoropleth();
+  });
+
+  socket.on('new_vote', (data) => {
+    totals = data.totals;
+    updateLeaderboard(data.country);
+    updateChoropleth();
+    flashCountry(data.country);
+
+    const m = META[data.country];
+    if (m) {
+      dropPin(m.lat, m.lng);
+      showToast(data.country);
+    }
+  });
+</script>
+</body>
+</html>
